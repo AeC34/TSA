@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn Stock Analyzer
 // @namespace    https://greasyfork.org
-// @version      2.61.2
+// @version      2.61.3
 // @author       AeC3
 // @description  Analyzes all 35 Torn City stocks and scores them for buy signals using 4 data-backed indicators: drop from weekly peak (dynamic volatility threshold), position in short-term range, active price rise (m30>h1>h2), and MACD momentum. Drop is measured against the week's actual high from Torn's own w1 candle, not a max of daily snapshots. A Buy zone section flags stocks that have sat in the bottom of their own 30-day range for several days, and by default its BUY calls fill the Quick Buy pills. An optional Top-5 buy list (off by default, enable it in Settings; always shown while it feeds the Quick Buy pills) only shows a stock priced in the lower half of its own 30-day range, states each row's position in that range, and says how many stocks were hidden for sitting above the middle. Includes an ROI planner that names the next benefit block to buy (affordable now, else by selling worse blocks, else the one closest to affordable) and whose roadmap is ranked by time to the highest-income block (the goal is the biggest absolute payout per month, not the best raw ROI), a benefit block tracker, swing trade P/L, benefit-block upgrade swaps, and a Quick Trade bar with a BUY/SELL direction toggle and a preview line stating what the next click will trade. Free to use with your own Torn API key: TSA reads your holdings from api.torn.com and prices and history from tornsy.com, and the key stays in your browser. Optional, paid: a TSA licence key from dossier.aec3.org (Xanax) lets TSA read the same data, and Dossier's Benefit Advisor recommendation, from Dossier instead (only the licence key is sent, only to dossier-api.aec3.org). While the licence is active TSA reads from Dossier only and never calls Torn or tornsy itself; without a licence, or if it lapses, TSA keeps working on your own key.
 // @match        https://www.torn.com/page.php?sid=stocks*
@@ -844,6 +844,27 @@
 
   var KEY_BUILDER_URL = "https://www.torn.com/preferences.php#tab=api?step=addNewKey&user=basic,money,stocks&faction=donations&market=itemmarket&title=TORN%20STOCK%20ANALYZER";
 
+  // Torn's API page requires every tool that takes a key to show this table "clearly and
+  // visibly" (data storage, data sharing, purpose, key storage & sharing, key access level).
+  // Shown wherever the key is entered: the first-run prompt and Settings → Account.
+  function tosTableHtml() {
+    var rows = [
+      ["Data storage", "Only in this browser: settings, cached stock and item data, holdings snapshots and your realized trades. Nothing is stored on any server by TSA."],
+      ["Data sharing", "None. Your key and Torn data go only to api.torn.com. Public price history is read from tornsy.com without your key or any personal data. With an optional TSA licence, data is read from Dossier instead, under dossier.aec3.org's own table."],
+      ["Purpose of use", "Personal tool: scoring Torn stocks and showing your own portfolio, benefit blocks and trades."],
+      ["Key storage & sharing", "Stored only in this browser's local storage, never shown or sent anywhere except api.torn.com. Optional TSA licence: only the licence key is sent, only to dossier-api.aec3.org."],
+      ["Key access level", "Limited Access, or a custom key with user basic, money, stocks · faction donations · market itemmarket."]
+    ];
+    var html = "<div style=\"margin:10px 0 14px;border:1px solid var(--tsa-border);border-radius:var(--tsa-r-2);font-size:var(--tsa-fs-micro);line-height:1.45\">" +
+      "<div style=\"padding:6px 8px;font-weight:bold;color:var(--tsa-fg);border-bottom:1px solid var(--tsa-border)\">Torn API ToS — how TSA uses your key</div>";
+    for (var i = 0; i < rows.length; i++) {
+      html += "<div style=\"display:flex;gap:8px;padding:5px 8px;" + (i ? "border-top:1px solid var(--tsa-border);" : "") + "\">" +
+        "<div style=\"flex:0 0 34%;font-weight:bold;color:var(--tsa-fg)\">" + rows[i][0] + "</div>" +
+        "<div style=\"flex:1;color:var(--tsa-fg-muted)\">" + rows[i][1] + "</div></div>";
+    }
+    return html + "</div>";
+  }
+
   // note: optional plain-text line shown above the prompt (e.g. why a licence-mode
   // load could not use Dossier). Escaped.
   function showKeyOnboarding(contentEl, onSave, note) {
@@ -858,6 +879,7 @@
         (note ? "<div style=\"font-size:var(--tsa-fs-micro);color:" + text + ";background:var(--tsa-warn-bg);border:1px solid var(--tsa-warn-border);border-radius:var(--tsa-r-2);padding:8px 10px;margin-bottom:12px;line-height:1.5\">" + escHtml(note) + "</div>" : "") +
         "<div style=\"font-size:var(--tsa-fs-body);font-weight:bold;color:" + text + ";margin-bottom:6px\">API Key Required</div>" +
         "<div style=\"font-size:var(--tsa-fs-micro);color:" + muted + ";margin-bottom:14px;line-height:1.5\">Torn Stock Analyzer needs a Torn API key to load stock and portfolio data. Your key is stored only in your browser and sent exclusively to api.torn.com.</div>" +
+        tosTableHtml() +
         "<a href=\"" + KEY_BUILDER_URL + "\" target=\"_blank\" style=\"display:block;text-align:center;padding:10px;border-radius:var(--tsa-r-3);background:var(--tsa-accent);color:var(--tsa-on-accent);font-size:var(--tsa-fs-micro);font-weight:bold;text-decoration:none;margin-bottom:14px\">Create custom key (recommended)</a>" +
         "<div style=\"font-size:var(--tsa-fs-micro);color:" + muted + ";margin-bottom:6px;text-align:center\">— or enter an existing key below —</div>" +
         "<div style=\"font-size:var(--tsa-fs-micro);color:" + muted + ";margin-bottom:6px\">Limited Access key or custom key</div>" +
@@ -10490,6 +10512,7 @@ var STYLES = TSA_TOKEN_CSS + "\n" + [
           "<div style=\"" + labelTitle + "\">Torn API key</div>" +
           "<input id=\"tsa-setting-apikey\" type=\"password\" autocomplete=\"off\" value=\"" + escHtml(TORN_API_KEY || "") + "\" style=\"" + inputStyle + "\">" +
           "<div style=\"" + hint + "\">Stored in your browser only — never sent anywhere except <code>api.torn.com</code>. Get a key at torn.com/preferences.php#tab=api.</div>" +
+          tosTableHtml() +
         "</div>" +
         "</div>" +
 
