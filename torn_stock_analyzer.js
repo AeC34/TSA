@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn Stock Analyzer
 // @namespace    https://greasyfork.org
-// @version      2.61.0
+// @version      2.61.1
 // @author       AeC3
 // @description  Analyzes all 35 Torn City stocks and scores them for buy signals using 4 data-backed indicators: drop from weekly peak (dynamic volatility threshold), position in short-term range, active price rise (m30>h1>h2), and MACD momentum. Drop is measured against the week's actual high from Torn's own w1 candle, not a max of daily snapshots. A Buy zone section flags stocks that have sat in the bottom of their own 30-day range for several days, and by default its BUY calls fill the Quick Buy pills. An optional Top-5 buy list (off by default, enable it in Settings; always shown while it feeds the Quick Buy pills) only shows a stock priced in the lower half of its own 30-day range, states each row's position in that range, and says how many stocks were hidden for sitting above the middle. Includes an ROI planner that names the next benefit block to buy (affordable now, else by selling worse blocks, else the one closest to affordable) and whose roadmap is ranked by time to the highest-income block (the goal is the biggest absolute payout per month, not the best raw ROI), a benefit block tracker, swing trade P/L, benefit-block upgrade swaps, and a Quick Trade bar with a BUY/SELL direction toggle and a preview line stating what the next click will trade. Free to use with your own Torn API key: TSA reads your holdings from api.torn.com and prices and history from tornsy.com, and the key stays in your browser. Optional, paid: a TSA licence key from dossier.aec3.org (Xanax) lets TSA read the same data, and Dossier's Benefit Advisor recommendation, from Dossier instead (only the licence key is sent, only to dossier-api.aec3.org). While the licence is active TSA reads from Dossier only and never calls Torn or tornsy itself; without a licence, or if it lapses, TSA keeps working on your own key.
 // @match        https://www.torn.com/page.php?sid=stocks*
@@ -7268,7 +7268,7 @@ var STYLES = TSA_TOKEN_CSS + "\n" + [
   // own key, and this says how to get free mode back on purpose.
   function licenceOnlyHint() {
     return hasTornKey()
-      ? " While a TSA licence is set, TSA reads from Dossier only and does not use your own Torn API key. Remove the licence in Settings → Account to run free on your key."
+      ? " While a TSA licence is set, TSA reads from Dossier only and does not use your own Torn API key. Remove the licence in Settings → Dossier to run free on your key."
       : " Or use TSA free with your own Torn API key: Settings → Account.";
   }
 
@@ -7532,7 +7532,10 @@ var STYLES = TSA_TOKEN_CSS + "\n" + [
     // live item-market prices from Torn, TTL-gated to 30 min so auto-refresh does
     // not re-fetch ~18 item endpoints every cycle. Licence mode: they come with the
     // daily reference. Pills re-render once values land.
-    if (Date.now() - lastItemFetchTs > 30 * 60 * 1000) {
+    // A mode switch (licence added or lapsed) re-values at once, so one mode never
+    // prices item income with the other mode's values until the TTL runs out.
+    var itemModeChanged = (dataMode === "dossier") !== itemPricesFromDossier;
+    if (itemModeChanged || Date.now() - lastItemFetchTs > 30 * 60 * 1000) {
       lastItemFetchTs = Date.now();
       fetchAllItemPrices(function() { if (gen === licenseGen) renderQtPills(); });
     }
@@ -10210,7 +10213,7 @@ var STYLES = TSA_TOKEN_CSS + "\n" + [
     change.addEventListener("click", function () {
       host.textContent = "";
       var input = licenseEl("input", LICENSE_INPUT + ";margin-bottom:6px");
-      input.type = "text";
+      input.type = "password";   // as the Torn key field: the key never shows on screen
       input.placeholder = "tsa1_…";
       input.autocomplete = "off";
       input.spellcheck = false;
