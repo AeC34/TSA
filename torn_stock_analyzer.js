@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn Stock Analyzer
 // @namespace    https://greasyfork.org
-// @version      2.61.4
+// @version      2.62.0
 // @author       AeC3
 // @description  Analyzes all 35 Torn City stocks and scores them for buy signals using 4 data-backed indicators: drop from weekly peak (dynamic volatility threshold), position in short-term range, active price rise (m30>h1>h2), and MACD momentum. Drop is measured against the week's actual high from Torn's own w1 candle, not a max of daily snapshots. A Buy zone section flags stocks that have sat in the bottom of their own 30-day range for several days, and by default its BUY calls fill the Quick Buy pills. An optional Top-5 buy list (off by default, enable it in Settings; always shown while it feeds the Quick Buy pills) only shows a stock priced in the lower half of its own 30-day range, states each row's position in that range, and says how many stocks were hidden for sitting above the middle. Includes an ROI planner that names the next benefit block to buy (affordable now, else by selling worse blocks, else the one closest to affordable) and whose roadmap is ranked by time to the highest-income block (the goal is the biggest absolute payout per month, not the best raw ROI), a benefit block tracker, swing trade P/L, benefit-block upgrade swaps, and a Quick Trade bar with a BUY/SELL direction toggle and a preview line stating what the next click will trade. Free to use with your own Torn API key: TSA reads your holdings from api.torn.com and prices and history from tornsy.com, and the key stays in your browser. Optional, paid: a TSA licence key from dossier.aec3.org (Xanax) lets TSA read the same data, and Dossier's Benefit Advisor recommendation, from Dossier instead (only the licence key is sent, only to dossier-api.aec3.org). While the licence is active TSA reads from Dossier only and never calls Torn or tornsy itself; without a licence, or if it lapses, TSA keeps working on your own key.
 // @match        https://www.torn.com/page.php?sid=stocks*
@@ -1013,6 +1013,7 @@
   var lastBuyScores = {}; // {sym: buy score} for the Quick Buy pill sub-text
   var lastBuyZonePos = {}; // {sym: position % in its own 30-day range} for the Buy-zone pill sub-text
   var lastBuySource = "top5"; // which list actually filled lastBuySymbols on the last render - drives the pill group label
+  var lastWaitSymbols = []; // Buy-zone rows with verdict WAIT, for the grey Wait pill row; only filled when the pill source is Buy zone
   var lastSwingPills = []; // [{sym, shares, profit}] snapshot for the Swing sell pills
   // Pending two-step Upgrade swap: set after the user clicks the Upgrade pill and the
   // worse benefit tier is sold (step 1). Holds the buy half so step 2 (the next click)
@@ -5914,6 +5915,11 @@ var STYLES = TSA_TOKEN_CSS + "\n" + [
   function getQtBuySource() {
     return lsGet("tsa_qt_buy_source", "buyzone") === "top5" ? "top5" : "buyzone";
   }
+  // Whether Buy-zone WAIT rows get their own grey pill row under the BUY pills. On by
+  // default; only has an effect while the pill source is Buy zone.
+  function getQtShowWait() {
+    return lsGet("tsa_qt_show_wait", "true") !== "false";
+  }
   // Whether the Top 5 buy section (or its "Buy signals" empty state) is drawn. Off by
   // default since the Buy zone is the preferred signal. Display only: the Top 5
   // ranking is still computed every render either way, because Watch, the Top 5
@@ -6540,6 +6546,10 @@ var STYLES = TSA_TOKEN_CSS + "\n" + [
           DIP_SELL_TARGET.toFixed(1) + "%; HOLD = one that has not. Only BUY calls " +
           "are scored above, because BUY is the only one of the four this section " +
           "recommends.</div>" +
+          (getQtBuySource() === "buyzone" && getQtShowWait()
+            ? "<div>The grey ⏳ Wait Quick Buy pills buy a WAIT stock — the not-yet-settled " +
+              "trade this rule does not recommend — and are not counted in the rate above.</div>"
+            : "") +
           "</div></div>";
       })();
 
@@ -6548,10 +6558,10 @@ var STYLES = TSA_TOKEN_CSS + "\n" + [
       // here rather than at that assignment because dipScan runs inside the Buy zone
       // section above and must not be called twice.
       //
-      // Only verdict BUY rows qualify. WAIT rows are inside the band but have not
-      // settled there, and the disclosure printed by that section states BUY is the
-      // only one of the four calls it recommends — so a WAIT pill would offer a
-      // trade the rule does not make.
+      // Only verdict BUY rows fill the BUY pills. WAIT rows are inside the band but
+      // have not settled there, so they get their OWN grey row (lastWaitSymbols),
+      // never mixed into the BUY row: the rule does not recommend them yet, and the
+      // Buy zone disclosure says so. The setting can switch that row off.
       //
       // An empty zone means NO buy pills. There is deliberately no silent fallback to
       // Top 5: seeing Top-5 symbols while the setting reads Buy zone would be read as
@@ -6563,9 +6573,15 @@ var STYLES = TSA_TOKEN_CSS + "\n" + [
         lastBuySymbols = zoneBuys.map(function (r) { return r.sym; });
         lastBuyZonePos = {};
         zoneBuys.forEach(function (r) { lastBuyZonePos[r.sym] = r.pos; });
+        var zoneWaits = getQtShowWait()
+          ? (dipRowsThisRender || []).filter(function (r) { return r.verdict === "WAIT"; })
+          : [];
+        lastWaitSymbols = zoneWaits.map(function (r) { return r.sym; });
+        zoneWaits.forEach(function (r) { lastBuyZonePos[r.sym] = r.pos; });
       } else {
         lastBuySource = "top5";
         lastBuyZonePos = {};
+        lastWaitSymbols = [];
       }
 
       // WATCH section — owned stocks with CONSIDER score
@@ -8756,7 +8772,7 @@ var STYLES = TSA_TOKEN_CSS + "\n" + [
     var body = document.getElementById("qt-body");
     var pills = document.getElementById("qt-pills");
     var showBar = getShowQtBar();
-    var hasPills = (lastBuySymbols && lastBuySymbols.length > 0) || (lastSwingPills && lastSwingPills.length > 0) || !!lastBestRec;
+    var hasPills = (lastBuySymbols && lastBuySymbols.length > 0) || (lastWaitSymbols && lastWaitSymbols.length > 0) || (lastSwingPills && lastSwingPills.length > 0) || !!lastBestRec;
     var pillsVisible = hasPills && (showBar || getPillsAlways());
     var minimized = lsGet("qt_minimized", "false") === "true";
     bar.classList.toggle("qt-minimized", minimized);
@@ -8985,6 +9001,7 @@ var STYLES = TSA_TOKEN_CSS + "\n" + [
     container.innerHTML = "";
 
     var hasBuy = lastBuySymbols && lastBuySymbols.length > 0;
+    var hasWait = lastWaitSymbols && lastWaitSymbols.length > 0;
     var hasSwing = lastSwingPills && lastSwingPills.length > 0;
     var labelColor = "var(--tsa-fg-faint)";
 
@@ -9013,7 +9030,7 @@ var STYLES = TSA_TOKEN_CSS + "\n" + [
       var ti = lastBestRec.tierInfo;
       var ownedSh = Math.max(0, ti.totalSharesNeeded - ti.sharesNeeded);
       var bankWrap = document.createElement("div");
-      bankWrap.style.marginBottom = (hasBuy || hasSwing) ? "10px" : "0";
+      bankWrap.style.marginBottom = (hasBuy || hasWait || hasSwing) ? "10px" : "0";
       var bankLbl = document.createElement("span");
       bankLbl.className = "qt-pill-group-label";
       bankLbl.style.color = labelColor;
@@ -9099,7 +9116,7 @@ var STYLES = TSA_TOKEN_CSS + "\n" + [
       var canBuy = pend.sells.length === 0 || (lp && lp.alreadyAffordable);
 
       var upWrap = document.createElement("div");
-      upWrap.style.marginBottom = (hasBuy || hasSwing) ? "10px" : "0";
+      upWrap.style.marginBottom = (hasBuy || hasWait || hasSwing) ? "10px" : "0";
       var upLbl = document.createElement("span");
       upLbl.className = "qt-pill-group-label";
       upLbl.style.color = labelColor;
@@ -9184,7 +9201,7 @@ var STYLES = TSA_TOKEN_CSS + "\n" + [
       if (upLive) {
         var nSells = upSwap.sells.length;
         var upWrap2 = document.createElement("div");
-        upWrap2.style.marginBottom = (hasBuy || hasSwing) ? "10px" : "0";
+        upWrap2.style.marginBottom = (hasBuy || hasWait || hasSwing) ? "10px" : "0";
         var upLbl2 = document.createElement("span");
         upLbl2.className = "qt-pill-group-label";
         upLbl2.style.color = labelColor;
@@ -9241,9 +9258,47 @@ var STYLES = TSA_TOKEN_CSS + "\n" + [
       }
     }
 
+    // ⚙ buy-budget setter, shared by the BUY row and (when there is no BUY row) the
+    // Wait row, so the amount a pill spends can always be set from where it is seen.
+    function makeBuyGear(pillAmt) {
+      var gearBtn = document.createElement("button");
+      gearBtn.textContent = pillAmt > 0 ? "⚙ " + fmtQtAmt(pillAmt) : "⚙";
+      gearBtn.title = "Set buy amount per Quick Buy pill (blank = all available cash)";
+      gearBtn.style.cssText = "padding:2px 8px;border-radius:var(--tsa-r-2);border:1px solid var(--tsa-accent-border);background:var(--tsa-accent-bg);color:var(--tsa-accent);font-family:var(--tsa-mono);font-size:var(--tsa-fs-micro);font-weight:700;cursor:pointer;white-space:nowrap;flex-shrink:0;";
+      gearBtn.onclick = function() {
+        var cur = getQtBuyPillAmt();
+        var input = prompt("Buy amount per Quick Buy pill (e.g. 25m — blank = all available cash):", cur > 0 ? fmtQtAmt(cur) : "");
+        if (input === null) return; // cancelled
+        lsSet("qt_buy_pill_amount", String(parseQtMoney(input)));
+        renderQtPills();
+      };
+      return gearBtn;
+    }
+    // One Quick Buy pill. BUY and Wait pills share the sub-text and the click — the
+    // Wait row differs only in its grey palette and its own group label.
+    function makeBuyPill(sym, pillLabel, palOverride) {
+      var d = lastBuyInvDelta[sym];
+      var pct = lastBuyPriceDelta[sym];
+      var sc = lastBuyScores[sym];
+      var scStr = (sc != null) ? sc + "p" : null;
+      // Only populated in Buy-zone mode: how deep in its own 30-day range the stock
+      // sits, which is the entire reason the row is in the zone.
+      var zp = lastBuyZonePos[sym];
+      var zpStr = (zp != null) ? "▾ " + zp.toFixed(0) + "% of range" : null;
+      var pctStr = (pct != null) ? (pct >= 0 ? "+" : "") + pct.toFixed(1) + "%" : null;
+      var invStr = (d != null) ? "👥 " + (d >= 0 ? "+" : "") + d.toLocaleString("en-US") : null;
+      var subText = [zpStr, scStr, pctStr, invStr].filter(Boolean).join(" · ");
+      return makeQtPill(sym, true, pillLabel, isDark, function() {
+        qtBuildMaps();
+        var amt = getQtBuyPillAmt();
+        if (amt > 0) qtExecuteBuy(sym, amt); // buy for the set $ budget (capped at available cash)
+        else qtVault(sym);                   // buy max shares with all available cash
+      }, subText, palOverride);
+    }
+
     if (hasBuy) {
       var buyWrap = document.createElement("div");
-      buyWrap.style.marginBottom = hasSwing ? "10px" : "0";
+      buyWrap.style.marginBottom = (hasWait || hasSwing) ? "10px" : "0";
       // Header row: group label on the left, ⚙ buy-budget setter on the right.
       var buyHead = document.createElement("div");
       buyHead.style.cssText = "display:flex;align-items:center;gap:8px;";
@@ -9257,43 +9312,44 @@ var STYLES = TSA_TOKEN_CSS + "\n" + [
         : "▲ Quick Buy — Top " + lastBuySymbols.length;
       buyHead.appendChild(buyLbl);
       var pillAmt = getQtBuyPillAmt();
-      var gearBtn = document.createElement("button");
-      gearBtn.textContent = pillAmt > 0 ? "⚙ " + fmtQtAmt(pillAmt) : "⚙";
-      gearBtn.title = "Set buy amount per Quick Buy pill (blank = all available cash)";
-      gearBtn.style.cssText = "padding:2px 8px;border-radius:var(--tsa-r-2);border:1px solid var(--tsa-accent-border);background:var(--tsa-accent-bg);color:var(--tsa-accent);font-family:var(--tsa-mono);font-size:var(--tsa-fs-micro);font-weight:700;cursor:pointer;white-space:nowrap;flex-shrink:0;";
-      gearBtn.onclick = function() {
-        var cur = getQtBuyPillAmt();
-        var input = prompt("Buy amount per Quick Buy pill (e.g. 25m — blank = all available cash):", cur > 0 ? fmtQtAmt(cur) : "");
-        if (input === null) return; // cancelled
-        lsSet("qt_buy_pill_amount", String(parseQtMoney(input)));
-        renderQtPills();
-      };
-      buyHead.appendChild(gearBtn);
+      buyHead.appendChild(makeBuyGear(pillAmt));
       buyWrap.appendChild(buyHead);
       var buyRow = document.createElement("div");
       buyRow.className = "qt-pill-row";
       var buyPillLabel = pillAmt > 0 ? "Buy " + fmtQtAmt(pillAmt) : "Buy";
       lastBuySymbols.forEach(function(sym) {
-        var d = lastBuyInvDelta[sym];
-        var pct = lastBuyPriceDelta[sym];
-        var sc = lastBuyScores[sym];
-        var scStr = (sc != null) ? sc + "p" : null;
-        // Only populated in Buy-zone mode: how deep in its own 30-day range the stock
-        // sits, which is the entire reason the row is in the zone.
-        var zp = lastBuyZonePos[sym];
-        var zpStr = (zp != null) ? "▾ " + zp.toFixed(0) + "% of range" : null;
-        var pctStr = (pct != null) ? (pct >= 0 ? "+" : "") + pct.toFixed(1) + "%" : null;
-        var invStr = (d != null) ? "👥 " + (d >= 0 ? "+" : "") + d.toLocaleString("en-US") : null;
-        var subText = [zpStr, scStr, pctStr, invStr].filter(Boolean).join(" · ");
-        buyRow.appendChild(makeQtPill(sym, true, buyPillLabel, isDark, function() {
-          qtBuildMaps();
-          var amt = getQtBuyPillAmt();
-          if (amt > 0) qtExecuteBuy(sym, amt); // buy for the set $ budget (capped at available cash)
-          else qtVault(sym);                   // buy max shares with all available cash
-        }, subText));
+        buyRow.appendChild(makeBuyPill(sym, buyPillLabel));
       });
       buyWrap.appendChild(buyRow);
       container.appendChild(buyWrap);
+    }
+
+    // WAIT row — Buy-zone stocks inside the band but not yet settled there for
+    // DIP_RIPE_DAYS. Its own row and grey, never mixed into the BUY row: the rule
+    // does not recommend these yet. A click buys exactly like a BUY pill.
+    if (hasWait) {
+      var waitWrap = document.createElement("div");
+      waitWrap.style.marginBottom = hasSwing ? "10px" : "0";
+      var waitHead = document.createElement("div");
+      waitHead.style.cssText = "display:flex;align-items:center;gap:8px;";
+      var waitLbl = document.createElement("span");
+      waitLbl.className = "qt-pill-group-label";
+      waitLbl.style.color = labelColor;
+      waitLbl.textContent = "⏳ Wait — Buy zone " + lastWaitSymbols.length +
+        " (under " + DIP_RIPE_DAYS + "d in the band)";
+      waitHead.appendChild(waitLbl);
+      var waitAmt = getQtBuyPillAmt();
+      if (!hasBuy) waitHead.appendChild(makeBuyGear(waitAmt));
+      waitWrap.appendChild(waitHead);
+      var waitRow = document.createElement("div");
+      waitRow.className = "qt-pill-row";
+      var waitPillLabel = waitAmt > 0 ? "Buy " + fmtQtAmt(waitAmt) : "Buy";
+      var waitPal = { border: "var(--tsa-fg-faint)", bg: "var(--tsa-bg-raised)", text: "var(--tsa-fg-muted)", badge: "var(--tsa-fg-muted)" };
+      lastWaitSymbols.forEach(function(sym) {
+        waitRow.appendChild(makeBuyPill(sym, waitPillLabel, waitPal));
+      });
+      waitWrap.appendChild(waitRow);
+      container.appendChild(waitWrap);
     }
 
     if (hasSwing) {
@@ -10462,6 +10518,10 @@ var STYLES = TSA_TOKEN_CSS + "\n" + [
           "</select>" +
         "</div>" +
         "<label style=\"" + checkLabel + "\">" +
+          "<input type=\"checkbox\" id=\"tsa-setting-qt-show-wait\"" + (getQtShowWait() ? " checked" : "") + " style=\"width:15px;height:15px;cursor:pointer\">" +
+          "<span style=\"font-size:var(--tsa-fs-micro);color:" + text + "\">Show Buy zone WAIT stocks as grey Quick Buy pills (Buy zone source only)</span>" +
+        "</label>" +
+        "<label style=\"" + checkLabel + "\">" +
           "<input type=\"checkbox\" id=\"tsa-setting-show-top5\"" + (getShowTop5() ? " checked" : "") + " style=\"width:15px;height:15px;cursor:pointer\">" +
           "<span style=\"font-size:var(--tsa-fs-micro);color:" + text + "\">Show Top 5 buy section (always shown while the pill source is Top 5)</span>" +
         "</label>" +
@@ -10566,6 +10626,7 @@ var STYLES = TSA_TOKEN_CSS + "\n" + [
         var qtBuySource = (document.getElementById("tsa-setting-qt-buy-source") || {}).value;
         var qtScrollMode = (document.getElementById("tsa-setting-qt-scroll-mode") || {}).value;
         var showTop5 = !!(document.getElementById("tsa-setting-show-top5") || {}).checked;
+        var qtShowWaitEl = document.getElementById("tsa-setting-qt-show-wait");
         var top5Min = parseInt(document.getElementById("tsa-setting-top5-min").value, 10);
         var reqInv = document.getElementById("tsa-setting-req-investors").checked;
         var rd = parseInt((document.getElementById("tsa-setting-realized-days") || {}).value || "7", 10);
@@ -10592,6 +10653,8 @@ var STYLES = TSA_TOKEN_CSS + "\n" + [
         // Anything but the top5 literal stores as buyzone (the default), so a missing
         // element or a hand-edited value can never leave the pills pointed at nothing.
         lsSet("tsa_qt_buy_source", qtBuySource === "top5" ? "top5" : "buyzone");
+        // A missing element keeps the stored choice rather than switching the row off.
+        if (qtShowWaitEl) lsSet("tsa_qt_show_wait", qtShowWaitEl.checked ? "true" : "false");
         lsSet("tsa_qt_scroll_mode", qtScrollMode === "scroll" ? "scroll" : "thin");
         qtScrollOpenOverride = false;
         qtScrollOverrideY = Number(window.scrollY || 0);
