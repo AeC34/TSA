@@ -85,6 +85,8 @@ export function boot(src, { store = {}, routes = [], visible = true } = {}) {
   });
   const reg = {};
   const timers = [];
+  const pageListeners = {};   // listeners on document and window, run by fire()
+  const listen = (ev, fn) => { (pageListeners[ev] = pageListeners[ev] || []).push(fn); };
   let seq = 0;
   const calls = [];
   const body = makeEl("body", reg), head = makeEl("head", reg);
@@ -95,7 +97,7 @@ export function boot(src, { store = {}, routes = [], visible = true } = {}) {
     createTextNode: () => makeEl("#text", reg),
     getElementById: (id) => { if (!reg[id]) { const e = makeEl("div", reg); e.id = id; } return reg[id]; },
     querySelector: () => null, querySelectorAll: () => [], getElementsByClassName: () => [],
-    addEventListener() {}, removeEventListener() {}, hasFocus: () => true,
+    addEventListener: listen, removeEventListener() {}, hasFocus: () => true,
   };
   function answer(o) {
     const r = routes.find(([prefix]) => o.url.startsWith(prefix));
@@ -123,7 +125,7 @@ export function boot(src, { store = {}, routes = [], visible = true } = {}) {
     MutationObserver: class { observe() {} disconnect() {} },
     getComputedStyle: () => ({ getPropertyValue: () => "" }),
     matchMedia: () => ({ matches: false, addEventListener() {}, addListener() {} }),
-    addEventListener() {}, removeEventListener() {},
+    addEventListener: listen, removeEventListener() {},
   };
   const chain = new Proxy(function () {}, {
     get: (o, k) => (k === "length" ? 0 : (typeof k === "symbol" ? undefined : (/^(attr|text|val|html|css|prop|data)$/.test(k) ? () => "" : () => chain))),
@@ -142,6 +144,7 @@ export function boot(src, { store = {}, routes = [], visible = true } = {}) {
     page: () => Object.values(reg).map((e) => allText(e)).join(" "),
     hosts: () => calls.map((c) => new URL(c.url).host),
     click: (id) => { const e = reg[id]; ((e && e.listeners.click) || []).forEach((fn) => fn({ preventDefault() {}, stopPropagation() {} })); },
+    fire: (ev) => { (pageListeners[ev] || []).forEach((fn) => fn({})); },
     // run every live timer of at most maxMs once (intervals stay live)
     runTimers(maxMs) {
       timers.filter((t) => t.live && t.ms <= maxMs).forEach((t) => { if (!t.every) t.live = false; try { t.fn(); } catch (e) {} });

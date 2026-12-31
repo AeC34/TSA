@@ -244,7 +244,7 @@ test("guard: while licensed, gmXhr and fetchJSON refuse api.torn.com and tornsy.
   const ctx = vm.createContext({ setTimeout: (f) => f(), Promise, Error,
     GM_xmlhttpRequest: (o) => sent.push(o.url), licensed: true });
   vm.runInContext(fn("gmXhr") + "\n" + fn("fetchJSON") + "\n" + fn("tsaSelfFetchBlocked") +
-    "\nfunction licenceModeOn() { return licensed; }", ctx);
+    "\nfunction licenceModeOn() { return licensed; }\nfunction tornKeyRejected() { return 0; }", ctx);
   const errs = [];
   for (const url of ["https://api.torn.com/user/?selections=stocks&key=x", "https://tornsy.com/api/stocks?interval=m30",
     "https://www.tornsy.com/api/FHG", "HTTPS://API.TORN.COM/torn/"]) {

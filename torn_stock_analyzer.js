@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn Stock Analyzer
 // @namespace    https://greasyfork.org
-// @version      2.62.0
+// @version      2.62.1
 // @author       AeC3
 // @description  Analyzes all 35 Torn City stocks and scores them for buy signals using 4 data-backed indicators: drop from weekly peak (dynamic volatility threshold), position in short-term range, active price rise (m30>h1>h2), and MACD momentum. Drop is measured against the week's actual high from Torn's own w1 candle, not a max of daily snapshots. A Buy zone section flags stocks that have sat in the bottom of their own 30-day range for several days, and by default its BUY calls fill the Quick Buy pills. An optional Top-5 buy list (off by default, enable it in Settings; always shown while it feeds the Quick Buy pills) only shows a stock priced in the lower half of its own 30-day range, states each row's position in that range, and says how many stocks were hidden for sitting above the middle. Includes an ROI planner that names the next benefit block to buy (affordable now, else by selling worse blocks, else the one closest to affordable) and whose roadmap is ranked by time to the highest-income block (the goal is the biggest absolute payout per month, not the best raw ROI), a benefit block tracker, swing trade P/L, benefit-block upgrade swaps, and a Quick Trade bar with a BUY/SELL direction toggle and a preview line stating what the next click will trade. Free to use with your own Torn API key: TSA reads your holdings from api.torn.com and prices and history from tornsy.com, and the key stays in your browser. Optional, paid: a TSA licence key from dossier.aec3.org (Xanax) lets TSA read the same data, and Dossier's Benefit Advisor recommendation, from Dossier instead (only the licence key is sent, only to dossier-api.aec3.org). While the licence is active TSA reads from Dossier only and never calls Torn or tornsy itself; without a licence, or if it lapses, TSA keeps working on your own key.
 // @match        https://www.torn.com/page.php?sid=stocks*
@@ -842,6 +842,58 @@
     return lsGet("tsa-torn-apikey", "");
   }
 
+  // Torn errors that repeat until the user acts. Torn asks tools to drop such a key
+  // instead of sending it again, so every automatic call stops until the key changes
+  // or the user presses Retry / Refresh / Save.
+  var KEY_REJECTED = {
+    2:  "it is not a valid key",
+    10: "its owner is in federal jail",
+    13: "it is disabled because its owner has been inactive for more than 7 days",
+    16: "it is missing required permissions",
+    18: "it has been paused by its owner"
+  };
+
+  // A short one-way mark (32-bit FNV-1a) that tells one key from another; the key
+  // cannot be read back from it.
+  function tornKeyMark(key) {
+    var h = 0x811c9dc5;
+    for (var i = 0; i < key.length; i++) h = Math.imul(h ^ key.charCodeAt(i), 0x01000193);
+    return (h >>> 0).toString(36);
+  }
+
+  // The error code Torn rejected the stored key with, or 0.
+  function tornKeyRejected() {
+    var m = /^(\d+):(.+)$/.exec(lsGet("tsa_key_rejected", ""));
+    return m && KEY_REJECTED[m[1]] && m[2] === tornKeyMark(getTornKey()) ? parseInt(m[1], 10) : 0;
+  }
+
+  // Remember a rejection. Only for answers to the user call: on the optional calls
+  // error 16 just means that one selection is not ticked.
+  function noteTornKeyAnswer(key, data) {
+    var code = data && data.error ? parseInt(data.error.code, 10) : 0;
+    if (KEY_REJECTED[code]) lsSet("tsa_key_rejected", code + ":" + tornKeyMark(key));
+    return data;
+  }
+
+  function clearTornKeyRejection() { lsSet("tsa_key_rejected", ""); }
+
+  function retryLoad() {
+    clearTornKeyRejection();
+    loadData();
+  }
+
+  // No automatic load has anything to do. A stored licence keeps its loop: that is
+  // what notices a renewal, and no load calls Torn while the key is rejected.
+  function autoLoadPaused() { return !!tornKeyRejected() && !licenceKeyStored(); }
+
+  // For text that may echo a request: the stored key, any key= value, a licence key.
+  function withoutSecrets(msg) {
+    var key = getTornKey();
+    msg = String(msg);
+    if (key) msg = msg.split(key).join("[key]");
+    return msg.replace(/\bkey=[^&\s"'<>]+/gi, "key=[key]").replace(/tsa1_[\w-]+/g, "[licence]");
+  }
+
   var KEY_BUILDER_URL = "https://www.torn.com/preferences.php#tab=api?step=addNewKey&user=basic,money,stocks&faction=donations&market=itemmarket&title=TORN%20STOCK%20ANALYZER";
 
   // Torn's API page requires every tool that takes a key to show this table "clearly and
@@ -891,6 +943,7 @@
       if (!val) return;
       lsSet("tsa-torn-apikey", val);
       lsSet("tsa_stock_catalogue_fail_ts", "0");   // new key, fresh attempt
+      clearTornKeyRejection();
       TORN_API_KEY = val;
       if (onSave) onSave();
     });
@@ -930,7 +983,7 @@
     if (autoRefreshCountdownInterval) { clearInterval(autoRefreshCountdownInterval); autoRefreshCountdownInterval = null; }
     autoRefreshEndTime = null;
     var mins = getAutoRefreshInterval();
-    if (mins <= 0) return;
+    if (mins <= 0 || autoLoadPaused()) return;
     // Pause auto-refresh while the tab isn't actively viewed — no point
     // hitting the API for a panel nobody is looking at. Resumed by the
     // visibilitychange / focus listener below, which fires one immediate
@@ -4811,7 +4864,8 @@ var STYLES = TSA_TOKEN_CSS + "\n" + [
       if (!hasTornKey()) { renderAndAttach(0, 0); return; }
       var key = getTornKey();
       Promise.all([
-        fetchJSON("https://api.torn.com/user/?selections=basic,money&key=" + key).catch(function() { return null; }),
+        fetchJSON("https://api.torn.com/user/?selections=basic,money&key=" + key)
+          .then(function(d) { return noteTornKeyAnswer(key, d); }).catch(function() { return null; }),
         fetchJSON("https://api.torn.com/faction/?selections=donations&key=" + key).catch(function() { return null; })
       ]).then(function(results) {
         var cashBalance = 0;
@@ -4853,7 +4907,10 @@ var STYLES = TSA_TOKEN_CSS + "\n" + [
 
   function fetchJSON(url, retries) {
     if (retries === undefined) retries = 3;
-    if (tsaSelfFetchBlocked(url)) return Promise.reject(new Error("Licence mode reads from Dossier only"));
+    if (tsaSelfFetchBlocked(url)) return Promise.reject(new Error(licenceModeOn() ? "Licence mode reads from Dossier only" : "Torn API key rejected, calls paused"));
+    // Error texts reach the panel: name host and path only (the query holds the key),
+    // and never quote the answer, which may echo the request.
+    var where = url.split(/[?#]/)[0];
     return new Promise(function(resolve, reject) {
       var attempt = function(n) {
         gmXhr({
@@ -4870,18 +4927,18 @@ var STYLES = TSA_TOKEN_CSS + "\n" + [
               try { errBody = JSON.parse(r.responseText); } catch (_) { /* not JSON */ }
               if (errBody && errBody.error) { resolve(errBody); return; }
               if (n > 1) { setTimeout(function() { attempt(n - 1); }, 2000); }
-              else reject(new Error("HTTP " + r.status + " after 3 attempts: " + url));
+              else reject(new Error("HTTP " + r.status + " after 3 attempts: " + where));
               return;
             }
             try { resolve(JSON.parse(r.responseText)); }
             catch (e) {
               if (n > 1) { setTimeout(function() { attempt(n - 1); }, 2000); }
-              else reject(new Error("Parse error: " + r.responseText.substring(0, 80)));
+              else reject(new Error("Parse error: the answer is not JSON: " + where));
             }
           },
           onerror: function() {
             if (n > 1) { setTimeout(function() { attempt(n - 1); }, 2000); }
-            else reject(new Error("Network error after 3 attempts: " + url));
+            else reject(new Error("Network error after 3 attempts: " + where));
           }
         });
       };
@@ -7199,9 +7256,10 @@ var STYLES = TSA_TOKEN_CSS + "\n" + [
   // mode is Dossier ONLY (owner decision 2026-11-05): gmXhr and fetchJSON refuse
   // such a request, so no code path can fetch for itself while a licence is active.
   // Once the licence lapses (licenceModeOn() false) free mode fetches as before.
+  // Also true for Torn's API while the stored key is rejected (see KEY_REJECTED).
   function tsaSelfFetchBlocked(url) {
     if (typeof url !== "string" || !/^https?:\/\/(api\.torn\.com|(www\.)?tornsy\.com)([\/?#:]|$)/i.test(url)) return false;
-    return licenceModeOn();
+    return licenceModeOn() || (/^https?:\/\/api\./i.test(url) && !!tornKeyRejected());
   }
 
   // A well-formed licence key is stored (active or not), from the cached state only.
@@ -7318,10 +7376,10 @@ var STYLES = TSA_TOKEN_CSS + "\n" + [
   function dataShowError(msg, noRetry) {
     var content = document.getElementById("tsa-content");
     if (!content) return;
-    content.innerHTML = "<div class=\"tsa-error\">" + escHtml(msg) + "</div>" +
+    content.innerHTML = "<div class=\"tsa-error\">" + escHtml(withoutSecrets(msg)) + "</div>" +
       "<div class=\"tsa-footer\"><span id=\"tsa-error-next\" style=\"font-size:var(--tsa-fs-micro)\"><span id='tsa-countdown'></span></span><button class=\"tsa-refresh\" id=\"tsa-refresh-btn\">Retry</button></div>";
     var retryBtn = document.getElementById("tsa-refresh-btn");
-    if (retryBtn) retryBtn.addEventListener("click", loadData);
+    if (retryBtn) retryBtn.addEventListener("click", retryLoad);
     scheduleAutoRefresh();
     if (autoRefreshEndTime) {
       var nextEl = document.getElementById("tsa-error-next");
@@ -7586,6 +7644,12 @@ var STYLES = TSA_TOKEN_CSS + "\n" + [
     scheduleAutoRefresh();
   }
 
+  function showKeyRejected() {
+    var code = tornKeyRejected();
+    dataShowError("Torn rejected your API key: " + KEY_REJECTED[code] + " (error " + code + "). TSA has paused all calls with it. " +
+      "Save a working key in Settings \u2192 Account, or press Retry.", true);
+  }
+
   // Free mode (the default), as in 2.50: the user's own Torn key, api.torn.com for
   // holdings / cash / faction armoury, tornsy.com for prices. note: one status line
   // for this load ("" = none), e.g. why a licence-mode load fell back to this.
@@ -7601,6 +7665,7 @@ var STYLES = TSA_TOKEN_CSS + "\n" + [
       showKeyOnboarding(content, function() { loadData(); }, note);
       return;
     }
+    if (tornKeyRejected()) { showKeyRejected(); return; }
 
     content.innerHTML = "<div class=\"tsa-loading\">Fetching data...</div>";
 
@@ -7614,7 +7679,9 @@ var STYLES = TSA_TOKEN_CSS + "\n" + [
 
     // money,basic piggyback on the stocks call: money_onhand + player_id feed
     // the bridge-pill capital (same numbers the ROI Planner fetches on open).
-    var userPromise = fetchJSON("https://api.torn.com/user/?selections=stocks,money,basic&key=" + getTornKey());
+    var key = getTornKey();
+    var userPromise = fetchJSON("https://api.torn.com/user/?selections=stocks,money,basic&key=" + key)
+      .then(function(d) { return noteTornKeyAnswer(key, d); });
     // Faction armory balance — counted as capital by the planner's bridgebuilder.
     // Non-faction users get an API error body → armory stays 0.
     var factionPromise = fetchJSON("https://api.torn.com/faction/?selections=donations&key=" + getTornKey()).catch(function() { return null; });
@@ -7662,6 +7729,7 @@ var STYLES = TSA_TOKEN_CSS + "\n" + [
       var t4 = results[4];
       var factionData = results[5];
 
+      if (tornData.error && tornKeyRejected()) { showKeyRejected(); return; }
       if (tornData.error) { throw new Error(friendlyApiError(tornData.error.error)); }
 
       lastCashBalance = tornData.money_onhand || 0;
@@ -10680,7 +10748,7 @@ var STYLES = TSA_TOKEN_CSS + "\n" + [
         // permissions on Torn's side leaves the key string identical, so gating this
         // on "the key changed" made the obvious fix — re-save the key — a no-op, and
         // left the stale reason on screen for an hour.
-        if (keyVal) lsSet("tsa_stock_catalogue_fail_ts", "0");
+        if (keyVal) { lsSet("tsa_stock_catalogue_fail_ts", "0"); clearTornKeyRejection(); }
         var saveBtn = document.getElementById("tsa-settings-save");
         if (saveBtn) {
           saveBtn.textContent = "Saved ✓";
@@ -10703,7 +10771,7 @@ var STYLES = TSA_TOKEN_CSS + "\n" + [
       // only when the user asked for it. A 429's Retry-After is still honoured.
       lsSet("tsa_stock_catalogue_fail_ts", "0");
       TSAData.resetWaits();
-      loadData();
+      retryLoad();
     });
 
     document.getElementById("tsa-alerts-btn").addEventListener("click", function() {
@@ -10719,9 +10787,9 @@ var STYLES = TSA_TOKEN_CSS + "\n" + [
           ? "<span title=\"Repeating alert\" style=\"font-size:var(--tsa-fs-micro);margin-left:4px;opacity:0.7\">🔁</span>"
           : "";
         return "<div style=\"display:flex;align-items:center;justify-content:space-between;padding:6px 0;border-bottom:1px solid " + border + ";font-size:var(--tsa-fs-micro);\">" +
-          "<span style=\"color:" + text + ";font-weight:bold\">" + a.sym + repeatBadge + "</span>" +
+          "<span style=\"color:" + text + ";font-weight:bold\">" + escHtml(a.sym) + repeatBadge + "</span>" +
           "<span style=\"color:" + muted + "\">" + (a.dir === "above" ? "≥" : "≤") + " $" + parseFloat(a.price).toFixed(2) + "</span>" +
-          "<button data-sym=\"" + a.sym + "\" data-dir=\"" + a.dir + "\" class=\"tsa-alert-del\" style=\"border:none;background:none;color:var(--tsa-neg);cursor:pointer;font-size:var(--tsa-fs-body);\">✕</button>" +
+          "<button data-sym=\"" + escHtml(a.sym) + "\" data-dir=\"" + escHtml(a.dir) + "\" class=\"tsa-alert-del\" style=\"border:none;background:none;color:var(--tsa-neg);cursor:pointer;font-size:var(--tsa-fs-body);\">✕</button>" +
           "</div>";
       }).join("") : "<div style=\"color:" + muted + ";font-size:var(--tsa-fs-micro);padding:8px 0\">No active alerts</div>";
 
@@ -10887,8 +10955,10 @@ var STYLES = TSA_TOKEN_CSS + "\n" + [
     if (document.visibilityState !== "hidden") { _firstLoadKicked = true; loadData(); return; }
     var gen = licenseGen;
     if (!licensed) {
-      fetchJSON("https://api.torn.com/user/?selections=stocks&key=" + getTornKey())
+      var key = getTornKey();
+      fetchJSON("https://api.torn.com/user/?selections=stocks&key=" + key)
         .then(function(tornData) {
+          noteTornKeyAnswer(key, tornData);
           if (gen !== licenseGen) return;
           if (!tornData || tornData.error) return;
           var map = buildOwnedMap(tornData);
@@ -10922,7 +10992,7 @@ var STYLES = TSA_TOKEN_CSS + "\n" + [
   function resumeAutoRefreshIfActive() {
     if (!isOnScreen()) return;
     if (!_firstLoadKicked) { _firstLoadKicked = true; loadData(); return; } // first full load (e.g. tab opened in background)
-    if (getAutoRefreshInterval() <= 0) return;
+    if (getAutoRefreshInterval() <= 0 || autoLoadPaused()) return;
     if (autoRefreshTimer) return; // already scheduled
     loadData();
   }
