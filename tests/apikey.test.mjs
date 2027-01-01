@@ -204,3 +204,31 @@ test("a stored alert is escaped in the alert list", async () => {
   assert.doesNotMatch(b.content(), /<img/);
   assert.equal(b.content().split("&quot;&gt;&lt;img").length - 1, 3);
 });
+
+test("auto-refresh waits without focus, and switching windows never loads faster than the interval", async () => {
+  const b = start(OK_USER);
+  await drain(b);
+  assert.equal(b.userCalls().length, 1);
+  const clock = vm.runInContext("Date", b.ctx), real = Date.now;
+  let focused = false, ahead = 0;
+  clock.now = () => real() + ahead;
+  const fiveMinutes = async () => { ahead += FIVE_MIN; b.runTimers(FIVE_MIN); await drain(b); };
+  b.ctx.document.hasFocus = () => focused;
+  await fiveMinutes();
+  assert.equal(b.userCalls().length, 1, "loaded without focus");
+  focused = true; b.fire("visibilitychange"); b.fire("focus"); focused = false; await drain(b); // ends while another window is in front
+  assert.equal(b.userCalls().length, 2);
+  for (let i = 0; i < 5; i++) { focused = true; b.fire("focus"); await drain(b); focused = false; }
+  assert.equal(b.userCalls().length, 2, "a window switch loaded again");
+  focused = true; await fiveMinutes();
+  assert.equal(b.userCalls().length, 3, "auto-refresh stopped");
+});
+
+test("a tab opened in the background loads once when it is shown", async () => {
+  const b = start(OK_USER, { visible: false });
+  await drain(b);
+  const light = b.userCalls().length;
+  b.ctx.document.visibilityState = "visible";
+  b.fire("visibilitychange"); b.fire("focus"); await drain(b);
+  assert.equal(b.userCalls().length, light + 1);
+});

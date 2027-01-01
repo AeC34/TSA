@@ -84,7 +84,7 @@ function allText(el, seen = new Set()) {
 }
 
 // routes: url -> {status, body, headers} | "error" | "hang". First matching prefix wins.
-function boot({ store = {}, routes = [], visible = true } = {}) {
+function boot({ store = {}, routes = [], visible = true, focused = true, pda = false } = {}) {
   const m = { ...store };
   const localStorage = {
     getItem: (k) => (Object.prototype.hasOwnProperty.call(m, k) ? m[k] : null),
@@ -110,7 +110,7 @@ function boot({ store = {}, routes = [], visible = true } = {}) {
     createTextNode: (s) => makeEl("#text", reg),
     getElementById: (id) => reg[id] || (reg[id] = Object.assign(makeEl("div", reg), {})) && (reg[id].id = id, reg[id]),
     querySelector: () => null, querySelectorAll: () => [], getElementsByClassName: () => [],
-    addEventListener() {}, removeEventListener() {}, hasFocus: () => true,
+    addEventListener() {}, removeEventListener() {}, hasFocus: () => focused,
   };
   function answer(o) {
     const r = routes.find(([prefix]) => o.url.startsWith(prefix));
@@ -143,6 +143,7 @@ function boot({ store = {}, routes = [], visible = true } = {}) {
   const jq = () => chain;
   jq.ajax = () => {};
   sandbox.$ = jq; sandbox.jQuery = jq;
+  if (pda) sandbox.PDA_httpGet = () => new Promise(() => {});
   sandbox.window = sandbox;
   const ctx = vm.createContext(sandbox);
   let error = null;
@@ -381,4 +382,23 @@ for (const [name, store] of [["2.50-style", STORE_250], ["2.53.1-style", STORE_2
       }
     });
   }
+}
+
+// ---------------------------------------------------------------- focus
+
+// A browser page must be focused; Torn PDA never reports focus, so there on screen is enough.
+for (const [name, opts, runs] of [
+  ["a focused browser page", {}, true],
+  ["a visible browser page without focus", { focused: false }, false],
+  ["a hidden browser page", { visible: false }, false],
+  ["Torn PDA on screen", { focused: false, pda: true }, true],
+  ["Torn PDA in the background", { focused: false, pda: true, visible: false }, false],
+]) {
+  test(name + (runs ? " loads by itself" : " waits"), async () => {
+    const b = boot({ store: { "tsa-torn-apikey": "k".repeat(16) }, routes: DIRECT, ...opts });
+    await settle();
+    b.runTimers(5000); await settle();
+    assert.equal(b.error, null);
+    assert.equal(b.hosts().includes("tornsy.com"), runs, b.hosts().join());
+  });
 }

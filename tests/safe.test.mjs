@@ -93,3 +93,57 @@ test("safeMarketBody keeps only rows of a known symbol; the input is not modifie
   assert.equal(safeMarketBody(null, known), null);
   assert.match(SRC, /if \(p\.market\) p\.market = safeMarketBody\(p\.market, STOCK_SYM_MAP\);/);
 });
+
+// One top-level function of the script as source, whatever the line endings.
+function fn(name) {
+  const src = SRC.replace(/\r\n/g, "\n"), from = src.indexOf("  function " + name + "(");
+  return src.slice(from, src.indexOf("\n  }\n", from) + 4);
+}
+
+test("the catalogue of the direct call is filtered before it is used or stored", async () => {
+  const code = fn("refreshStockCatalogueDirect");
+  const store = {};
+  const ctx = vm.createContext({
+    stockCatalogue: null, benefitTableStatus: "", STOCK_CATALOGUE_TTL_MS: 1,
+    lsGet: (k, d) => d, lsSet: (k, v) => { store[k] = v; }, catalogueFailedRecently: () => false,
+    getTornKey: () => "k", noteCatalogueFailure() {}, installStockCatalogue() {}, rebuildStockTables() {},
+    safeStockCatalogue: load().safeStockCatalogue, noteTornKeyAnswer() {},
+    fetchJSON: () => Promise.resolve({ stocks: { 1: { acronym: "TSB" }, 2: { acronym: XSS } } }),
+  });
+  vm.runInContext(code, ctx);
+  await ctx.refreshStockCatalogueDirect();
+  assert.deepEqual(Object.keys(ctx.stockCatalogue), ["1"]);
+  assert.equal(store.tsa_stock_catalogue.includes("<"), false);
+});
+
+test("buildOwnedMap turns every figure from Torn into a number", () => {
+  const ctx = vm.createContext({ STOCK_ID_MAP: { 1: "TSB" }, PASSIVE_STOCKS: [] });
+  vm.runInContext(fn("buildOwnedMap"), ctx);
+  const map = (shares, other) => ctx.buildOwnedMap({ stocks: { 1: {
+    dividend: { increment: other, progress: other, frequency: other },
+    transactions: { 1: { shares, bought_price: other, time_bought: other } },
+  } } }).TSB;
+  const ok = map("5", "7");
+  assert.deepEqual([ok.shares, ok.avg_price, ok.time_bought, ok.dividend_increment, ok.dividend_progress, ok.dividend_frequency], [5, 7, 7, 7, 7, 7]);
+  assert.equal(JSON.stringify(map(XSS, XSS)).includes("<"), false);
+});
+
+test("a retry dropped without focus is asked for again on focus, and still waits its 90 s", () => {
+  const timers = [];
+  let focused = false, loads = 0;
+  const ctx = vm.createContext({
+    dataRetryTimer: null, dataRetryHeld: false, autoRefreshTimer: null, DATA_RETRY_MS: 90000, _firstLoadKicked: true,
+    isOnScreen: () => focused, getAutoRefreshInterval: () => 0, autoLoadPaused: () => false, loadData: () => { loads++; },
+    setTimeout: (f) => timers.push(f), clearTimeout() {},
+  });
+  vm.runInContext(fn("dataRetrySoon") + fn("resumeAutoRefreshIfActive"), ctx);
+  const focus = () => { focused = true; ctx.resumeAutoRefreshIfActive(); };
+  ctx.dataRetrySoon();
+  assert.equal(timers.length, 0);
+  focus(); focus();
+  assert.equal(timers.length, 1);
+  focused = false; timers.pop()();
+  assert.equal(loads, 0);
+  focus(); timers.pop()();
+  assert.equal(loads, 1);
+});

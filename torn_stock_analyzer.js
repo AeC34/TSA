@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn Stock Analyzer
 // @namespace    https://greasyfork.org
-// @version      2.62.1
+// @version      2.62.2
 // @author       AeC3
 // @description  Analyzes all 35 Torn City stocks and scores them for buy signals using 4 data-backed indicators: drop from weekly peak (dynamic volatility threshold), position in short-term range, active price rise (m30>h1>h2), and MACD momentum. Drop is measured against the week's actual high from Torn's own w1 candle, not a max of daily snapshots. A Buy zone section flags stocks that have sat in the bottom of their own 30-day range for several days, and by default its BUY calls fill the Quick Buy pills. An optional Top-5 buy list (off by default, enable it in Settings; always shown while it feeds the Quick Buy pills) only shows a stock priced in the lower half of its own 30-day range, states each row's position in that range, and says how many stocks were hidden for sitting above the middle. Includes an ROI planner that names the next benefit block to buy (affordable now, else by selling worse blocks, else the one closest to affordable) and whose roadmap is ranked by time to the highest-income block (the goal is the biggest absolute payout per month, not the best raw ROI), a benefit block tracker, swing trade P/L, benefit-block upgrade swaps, and a Quick Trade bar with a BUY/SELL direction toggle and a preview line stating what the next click will trade. Free to use with your own Torn API key: TSA reads your holdings from api.torn.com and prices and history from tornsy.com, and the key stays in your browser. Optional, paid: a TSA licence key from dossier.aec3.org (Xanax) lets TSA read the same data, and Dossier's Benefit Advisor recommendation, from Dossier instead (only the licence key is sent, only to dossier-api.aec3.org). While the licence is active TSA reads from Dossier only and never calls Torn or tornsy itself; without a licence, or if it lapses, TSA keeps working on your own key.
 // @match        https://www.torn.com/page.php?sid=stocks*
@@ -825,15 +825,13 @@
   // un-consumed and re-fire on the next loadData() when active.
   // ON SCREEN, which is NOT the same as focused — and the difference decides whether
   // anything at all happens inside TornPDA. PDA's webview reports
-  // document.hasFocus() === false even while the page is fully on screen (the on-load
-  // fetch in createUIOnce has gated on visibilityState alone for exactly this reason),
-  // so every hasFocus-gated timer silently never fires there: auto-refresh, price
-  // alerts and the history warm-up all did nothing on the platform the owner actually
-  // uses. A hidden tab still fails this test, so the "no background traffic" rule is
-  // kept — a page you are looking at is not a background page.
-  // Owner decision 2026-08-25: this is the gate for anything periodic.
+  // document.hasFocus() === false even while the page is fully on screen, so a gate
+  // on focus alone never opens there. A hidden tab still fails this test, so the "no
+  // background traffic" rule is kept.
+  // Outside PDA focus works, so there it is required (Torn: "viewing and focused on").
+  // Owner decision 2027-01-01: this is the gate for anything periodic.
   function isOnScreen() {
-    return document.visibilityState !== "hidden";
+    return document.visibilityState !== "hidden" && (typeof PDA_httpGet === "function" || document.hasFocus());
   }
 
   var TORN_API_KEY = lsGet("tsa-torn-apikey", "");
@@ -970,6 +968,7 @@
   var isDesktop = window.innerWidth > 768 || !/Mobi|Android/i.test(navigator.userAgent);
   var autoRefreshTimer = null;
   var autoRefreshEndTime = null;
+  var autoRefreshHeldTs = 0; // when a load last ended on a page nobody was viewing
   var autoRefreshCountdownInterval = null;
   var lastLoadPrices = {};
   var tsaPinned = (function() { try { return JSON.parse(localStorage.getItem("tsa_pinned") || "[]") || []; } catch(e) { return []; } })();
@@ -986,16 +985,15 @@
     if (mins <= 0 || autoLoadPaused()) return;
     // Pause auto-refresh while the tab isn't actively viewed — no point
     // hitting the API for a panel nobody is looking at. Resumed by the
-    // visibilitychange / focus listener below, which fires one immediate
-    // loadData() that then re-enters this function with a fresh schedule.
-    if (!isOnScreen()) return;
+    // visibilitychange / focus listener below.
+    if (!isOnScreen()) { autoRefreshHeldTs = Date.now(); return; }
     autoRefreshEndTime = Date.now() + mins * 60000;
     autoRefreshCountdownInterval = setInterval(updateCountdownLabel, 1000);
     autoRefreshTimer = setTimeout(function() {
       autoRefreshTimer = null;
       if (autoRefreshCountdownInterval) { clearInterval(autoRefreshCountdownInterval); autoRefreshCountdownInterval = null; }
       autoRefreshEndTime = null;
-      loadData();
+      if (isOnScreen()) loadData(); // else the focus / visibility listener does it
     }, mins * 60000);
   }
   // ── Price Alerts ──────────────────────────────────────────────────────────
@@ -2019,7 +2017,8 @@ var STYLES = TSA_TOKEN_CSS + "\n" + [
     if (!key) { benefitTableStatus = "hardcoded (no API key)"; return Promise.resolve(false); }
     return fetchJSON("https://api.torn.com/torn/?selections=stocks&key=" + key)
       .then(function(d) {
-        if (!d || d.error || !d.stocks) {
+        var stocks = safeStockCatalogue(d && d.stocks);
+        if (!d || d.error || !stocks) {
           var code = (d && d.error) ? (parseInt(d.error.code, 10) || 0) : 0;
           noteCatalogueFailure();
           // 16 is the one worth naming: the key is valid but lacks the `stocks`
@@ -2030,9 +2029,9 @@ var STYLES = TSA_TOKEN_CSS + "\n" + [
             : ("hardcoded (catalogue call: " + (code ? ("error " + code) : "no stocks in body") + ")");
           return false;
         }
-        stockCatalogue = d.stocks;
+        stockCatalogue = stocks;
         lsSet("tsa_stock_catalogue_fail_ts", "0");
-        lsSet("tsa_stock_catalogue", JSON.stringify(d.stocks));
+        lsSet("tsa_stock_catalogue", JSON.stringify(stocks));
         lsSet("tsa_stock_catalogue_ts", String(Date.now()));
         return applyStockCatalogue();
       })
@@ -2381,8 +2380,7 @@ var STYLES = TSA_TOKEN_CSS + "\n" + [
   // the hard floor, nothing at all while a stand-down or a backoff is live, and
   // nothing while the tab is not being looked at.
   //
-  // Gated on isOnScreen(), not on focus: a page the user is looking at is not a
-  // background page, and PDA's webview never reports focus (see isOnScreen).
+  // Gated on isOnScreen(), not on focus alone: PDA's webview never reports focus.
   function histMayCall(now) {
     // Licence mode reads history from Dossier: no call to tornsy at all.
     if (dataMode !== "direct") return false;
@@ -4953,7 +4951,10 @@ var STYLES = TSA_TOKEN_CSS + "\n" + [
       var s = tornData.stocks[id];
       var acronym = STOCK_ID_MAP[parseInt(id, 10)];
       if (!acronym) return;
-      var transactions = s.transactions ? Object.keys(s.transactions).map(function(k) { return s.transactions[k]; }) : [];
+      var transactions = s.transactions ? Object.keys(s.transactions).map(function(k) {
+        var t = s.transactions[k] || {};
+        return Object.assign({}, t, { shares: Number(t.shares) || 0, bought_price: Number(t.bought_price) || 0, time_bought: Number(t.time_bought) || 0 });
+      }) : [];
       if (transactions.length === 0) return;
       // Total shares from ALL transactions regardless of bought_price
       var totalShares = 0, earliestTime = Infinity;
@@ -4976,7 +4977,7 @@ var STYLES = TSA_TOKEN_CSS + "\n" + [
       // passive perk stocks (WSU, IST, etc.) expose it under `benefit`. Read
       // whichever is present so passive benefit blocks are detected too.
       var bonus = s.dividend || s.benefit;
-      var apiIncrement = (bonus && bonus.increment) || 0;
+      var apiIncrement = Number(bonus && bonus.increment) || 0;
       // A holding is a PASSIVE perk when the API gives it no `dividend` object at
       // all (verified 2026-08-24: `dividend` exists only where the benefit type is
       // "active"). Passive perks are permanent — WSU's 10% education-time cut is
@@ -4995,8 +4996,8 @@ var STYLES = TSA_TOKEN_CSS + "\n" + [
         time_bought: earliestTime === Infinity ? null : earliestTime,
         has_dividend: apiIncrement > 0,
         has_swing: false,        // recalculated in enrichOwnedMap
-        dividend_progress: (bonus && bonus.progress) || 0,
-        dividend_frequency: (bonus && bonus.frequency) || 0,
+        dividend_progress: Number(bonus && bonus.progress) || 0,
+        dividend_frequency: Number(bonus && bonus.frequency) || 0,
         is_passive_perk: isPassivePerk,
         dividend_increment: apiIncrement,
         dividend_next: 0, // not exposed by API — calculated from progress/frequency
@@ -7325,12 +7326,14 @@ var STYLES = TSA_TOKEN_CSS + "\n" + [
   // screen and no auto-refresh is due anyway.
   var DATA_RETRY_MS = 90 * 1000;
   var dataRetryTimer = null;
+  var dataRetryHeld = false; // dropped because nobody was viewing; the focus listener asks again
   function dataRetrySoon() {
     if (dataRetryTimer) { clearTimeout(dataRetryTimer); dataRetryTimer = null; }
-    if (autoRefreshTimer || !isOnScreen()) return;
+    dataRetryHeld = !isOnScreen();
+    if (autoRefreshTimer || dataRetryHeld) return;
     dataRetryTimer = setTimeout(function() {
       dataRetryTimer = null;
-      if (isOnScreen()) loadData();
+      if (isOnScreen()) loadData(); else dataRetryHeld = true;
     }, DATA_RETRY_MS);
   }
 
@@ -10943,16 +10946,13 @@ var STYLES = TSA_TOKEN_CSS + "\n" + [
   }
 
   // Populate the panel + Quick pills on load so they appear without opening
-  // TSA. Full load whenever the page isn't a hidden/background tab — we gate
-  // on visibilityState only (NOT isActivelyViewed) because TornPDA's webview
-  // reports document.hasFocus()===false even when the page is on-screen, which
-  // would otherwise block the on-load fetch on PDA. A genuinely backgrounded
-  // tab (visibilityState "hidden") falls through to the light owned-only
-  // prefetch and defers the full load to the focus / visibility handler.
+  // TSA. Full load when the page is being viewed (see isOnScreen). Otherwise only
+  // the light owned-only prefetch runs, and the full load waits for the focus /
+  // visibility handler.
   function initialLoad() {
     var licensed = licenceModeOn();
     if (!licensed && !hasTornKey()) return;
-    if (document.visibilityState !== "hidden") { _firstLoadKicked = true; loadData(); return; }
+    if (isOnScreen()) { _firstLoadKicked = true; autoRefreshHeldTs = Date.now(); loadData(); return; }
     var gen = licenseGen;
     if (!licensed) {
       var key = getTornKey();
@@ -10988,12 +10988,16 @@ var STYLES = TSA_TOKEN_CSS + "\n" + [
   }
 
   // Resume auto-refresh when the page is on screen again. Same gate as the
-  // scheduling side — a resume that waits for focus would never fire in PDA.
+  // scheduling side.
   function resumeAutoRefreshIfActive() {
     if (!isOnScreen()) return;
-    if (!_firstLoadKicked) { _firstLoadKicked = true; loadData(); return; } // first full load (e.g. tab opened in background)
-    if (getAutoRefreshInterval() <= 0 || autoLoadPaused()) return;
+    if (!_firstLoadKicked) { _firstLoadKicked = true; autoRefreshHeldTs = Date.now(); loadData(); return; } // first full load (e.g. tab opened in background)
+    if (autoLoadPaused()) return;
+    if (getAutoRefreshInterval() <= 0) { if (dataRetryHeld) dataRetrySoon(); return; }
     if (autoRefreshTimer) return; // already scheduled
+    // Switching windows back and forth must not load faster than the chosen interval.
+    if (Date.now() - autoRefreshHeldTs < getAutoRefreshInterval() * 60000) { scheduleAutoRefresh(); return; }
+    autoRefreshHeldTs = Date.now(); // visibilitychange and focus arrive together: one load
     loadData();
   }
   document.addEventListener("visibilitychange", resumeAutoRefreshIfActive);
